@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -68,6 +69,12 @@ async def claim_pool_lead(session: AsyncSession, lead_id: str, staff_id: str) ->
 
     previous_owner_id = lead.owner_id
     lead.owner_id = staff_id
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    meta = dict(lead.dynamic_data or {})
+    meta["assigned_time"] = now_iso
+    lead.dynamic_data = meta
+
     pool_repository.add_transfer_log(
         session,
         PoolTransferLog(
@@ -96,6 +103,12 @@ async def assign_pool_leads(
             continue
         previous_owner_id = lead.owner_id
         lead.owner_id = staff_id
+
+        now_iso = datetime.now(timezone.utc).isoformat()
+        meta = dict(lead.dynamic_data or {})
+        meta["assigned_time"] = now_iso
+        lead.dynamic_data = meta
+
         pool_repository.add_transfer_log(
             session,
             PoolTransferLog(

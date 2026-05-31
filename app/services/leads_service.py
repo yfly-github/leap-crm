@@ -366,7 +366,12 @@ async def update_lead(
         if key in ["name", "phone", "dynamic_data"]:
             continue
         if key == "owner":
-            setattr(lead, "owner_id", value)
+            if lead.owner_id != value:  # 只有负责人真正发生变化时才刷新时间
+                setattr(lead, "owner_id", value)
+                now_iso = datetime.now(timezone.utc).isoformat()
+                meta = dict(lead.dynamic_data or {})
+                meta["assigned_time"] = now_iso
+                lead.dynamic_data = meta
         else:
             setattr(lead, key, value)
 
@@ -465,6 +470,12 @@ dict[str, Any]:
         lead = await leads_repository.get_lead(session, lead_id)
         if lead and lead.owner_id != staff_id:
             lead.owner_id = staff_id
+
+            now_iso = datetime.now(timezone.utc).isoformat()
+            meta = dict(lead.dynamic_data or {})
+            meta["assigned_time"] = now_iso
+            lead.dynamic_data = meta
+
             assigned_ids.append(lead_id)
 
     await leads_repository.commit(session)
@@ -484,7 +495,7 @@ async def transfer_leads_to_pool(session: AsyncSession, lead_ids: list[str], cur
         await _ensure_lead_access(session, lead, current_staff)
         if lead.owner_id is None: continue
 
-        previous_owner_id = lead.owner_id
+        previous_owner_id = str(lead.owner_id)
         previous_owner_name = previous_owner_id
         previous_owner = await leads_repository.get_user(session, previous_owner_id)
         if previous_owner and previous_owner.name:

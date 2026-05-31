@@ -20,21 +20,28 @@ async def insert_notification_if_absent(
     category: str,
     event_key: str,
 ) -> bool:
-    stmt = (
-        insert(SystemNotification)
-        .values(
-            staff_id=staff_id,
-            title=title,
-            content=content,
-            category=category,
-            event_key=event_key,
-            is_read=False,
-        )
-        .on_conflict_do_nothing(index_elements=[SystemNotification.event_key])
-        .returning(SystemNotification.id)
-    )
+
+    # 1. 先查询是否已经发过相同的通知
+    stmt = select(SystemNotification).where(SystemNotification.event_key == event_key)
     result = await session.execute(stmt)
-    return result.scalar_one_or_none() is not None
+    existing = result.scalar_one_or_none()
+
+    # 2. 如果存在，直接返回 False (不重复插入)
+    if existing:
+        return False
+
+    # 3. 如果不存在，执行插入
+    new_notice = SystemNotification(
+        staff_id=staff_id,
+        title=title,
+        content=content,
+        category=category,
+        event_key=event_key,
+        is_read=False,
+    )
+    session.add(new_notice)
+
+    return True
 
 
 async def get_notification_by_event_key(session: AsyncSession, event_key: str) -> SystemNotification | None:

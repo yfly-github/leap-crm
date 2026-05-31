@@ -51,6 +51,7 @@ async def _push_notification_once(
 async def run_recycle_once() -> RecycleResult:
     async with AsyncSessionLocal() as session:
         rules = await settings_service.get_recycle_rules(session)
+        print("=======rules====",rules)
         if not rules.get("enabled"):
             return RecycleResult(recycled_count=0, before_notified_count=0, after_notified_count=0)
 
@@ -71,37 +72,77 @@ async def run_recycle_once() -> RecycleResult:
             if owner is None:
                 continue
 
-            followups = await recycle_repository.list_followups_for_lead(session, lead.id)
-            followup_count = len(followups)
-            owner_operator_keys = {owner.id, owner.name}
-            owner_followup_count = sum(1 for item in followups if item.operator in owner_operator_keys)
+            # 1：精准查询指定线索下，指定负责人的跟进记录
+            owner_followups = await recycle_repository.list_owner_followups_for_lead(session, lead.id, owner.id)
+            # 获取最新的掉入公海时间
+            drop_time_dt = None
+            drop_time_str = (lead.dynamic_data or {}).get("drop_time","")
+            if drop_time_str:
+                try:
+                    drop_time_dt = datetime.fromisoformat(drop_time_str)
+                    if drop_time_dt.tzinfo is None:
+                        drop_time_dt = drop_time_dt.replace(tzinfo=timezone.utc)
+                except Exception as e:
+                    pass
+
+            # 2. 在内存中只做生命周期隔离（剔除掉掉入公海前的记录） ===
+            valid_owner_followups = []
+            for item in owner_followups:
+                record_ts = getattr(item, "timestamp", None) or getattr(item, "created_at", None)
+                if not record_ts:
+                    continue
+                if record_ts.tzinfo is None:
+                    record_ts = record_ts.replace(tzinfo=timezone.utc)
+
+                # 核心防误杀：如果是前世的历史记录，忽略！
+                if drop_time_dt and record_ts <= drop_time_dt:
+                    continue
+
+                valid_owner_followups.append(record_ts)
+
+            owner_followup_count = len(valid_owner_followups)
+
+            # 3.获取【当前负责人】的真实最新跟进时间
+            actual_last_followup = None
+            if owner_followup_count > 0:
+                actual_last_followup = valid_owner_followups[-1]
 
             reason_text: str | None = None
             date_key = now_utc.strftime("%Y-%m-%d")
 
             # Rule 1: assigned but no follow-up in N days
-            if rules["rule1"]["active"] and followup_count == 0:
+            if rules["rule1"]["active"] and owner_followup_count == 0:
                 days = int(rules["rule1"]["days"] or 1)
-                assigned_at = lead.created_at or lead.updated_at
-                gap_days = (now_utc - assigned_at.astimezone(timezone.utc)).days
-                if rules["notify"]["beforeDrop"] and gap_days == max(0, days - 1):
-                    ok = await _push_notification_once(
-                        session,
-                        staff_id=owner.id,
-            title="客户即将自动回收",
-            content=f"客户 {lead.id} 将在 1 天后因未跟进被回收至公海，请及时处理。",
-                        category="recycle_warning",
-                        event_key=_build_event_key("before_rule1", lead.id, owner.id, date_key),
-                    )
-                    if ok:
-                        before_notified += 1
-                if gap_days >= days:
-                    reason_text = "分配后未及时跟进"
+
+                assigned_time_str = (lead.dynamic_data or {}).get("assigned_time")
+                if assigned_time_str:
+                    try:
+                        assigned_at = datetime.fromisoformat(assigned_time_str)
+                    except Exception:
+                        assigned_at = lead.updated_at or lead.created_at
+                else:
+                    assigned_at = lead.updated_at or lead.created_at
+
+                if assigned_at:
+                    gap_days = (now_utc - assigned_at.astimezone(timezone.utc)).days
+                    if rules["notify"]["beforeDrop"] and gap_days == max(0, days - 1):
+                        ok = await _push_notification_once(
+                            session,
+                            staff_id=owner.id,
+                            title="客户即将自动回收",
+                            content=f"客户 {lead.id} 将在 1 天后因未跟进被回收至公海，请及时处理。",
+                            category="recycle_warning",
+                            event_key=_build_event_key("before_rule1", lead.id, owner.id, date_key),
+                        )
+                        if ok:
+                            before_notified += 1
+                    if gap_days >= days:
+                        reason_text = "分配后未及时跟进"
 
             # Rule 2: no contact for N days after follow-up
-            if reason_text is None and rules["rule2"]["active"] and lead.last_follow_up is not None:
+            if reason_text is None and rules["rule2"]["active"] and actual_last_followup is not None:
                 days = int(rules["rule2"]["days"] or 1)
-                gap_days = (now_utc - lead.last_follow_up.astimezone(timezone.utc)).days
+                gap_days = (now_utc - actual_last_followup.astimezone(timezone.utc)).days
                 is_high_intent = _normalize_level(lead.level).startswith("A")
                 if rules["rule2"].get("protectHighIntent") and is_high_intent:
                     gap_days = -1
@@ -109,8 +150,8 @@ async def run_recycle_once() -> RecycleResult:
                     ok = await _push_notification_once(
                         session,
                         staff_id=owner.id,
-            title="客户即将自动回收",
-            content=f"客户 {lead.id} 将在 1 天后因长时间未联系被回收至公海。",
+                        title="客户即将自动回收",
+                        content=f"客户 {lead.id} 将在 1 天后因长时间未联系被回收至公海。",
                         category="recycle_warning",
                         event_key=_build_event_key("before_rule2", lead.id, owner.id, date_key),
                     )
@@ -156,8 +197,8 @@ async def run_recycle_once() -> RecycleResult:
                     ok = await _push_notification_once(
                         session,
                         staff_id=manager.id,
-            title="客户已自动回收",
-            content=f"客户 {lead.id} 已从 {owner.name} 处回收到公海，原因：{reason_text}。",
+                        title="客户已自动回收",
+                        content=f"客户 {lead.id} 已从 {owner.name} 处回收到公海，原因：{reason_text}。",
                         category="recycle_summary",
                         event_key=_build_event_key("after_drop", lead.id, manager.id, date_key),
                     )

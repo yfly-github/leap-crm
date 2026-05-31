@@ -23,6 +23,23 @@ async def list_followups_for_lead(session: AsyncSession, lead_id: str) -> list[F
     result = await session.execute(stmt)
     return list(result.scalars().all())
 
+async def list_owner_followups_for_lead(
+    session: AsyncSession,
+    lead_id: str,
+    operator_id: str  # 这里直接接收精确的员工编号 (owner_id) 即可
+) -> list[FollowUpRecord]:
+    """精准查询指定线索下，指定负责人的跟进记录"""
+    stmt = (
+        select(FollowUpRecord)
+        .where(
+            FollowUpRecord.lead_id == lead_id,
+            FollowUpRecord.operator == operator_id  # 丢掉乱七八糟的 IN，直接精准等值匹配！
+        )
+        .order_by(FollowUpRecord.timestamp.asc())
+    )
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
+
 
 async def get_user(session: AsyncSession, staff_id: str) -> User | None:
     return await session.get(User, staff_id)
